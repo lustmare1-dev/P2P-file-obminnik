@@ -1,0 +1,21 @@
+{
+  "name": "p2p-drop",
+  "version": "1.0.0",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^32.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.p2pdrop.app",
+    "productName": "P2P Drop",
+    "win": {
+      "target": "portable",
+      "artifactName": "P2P-Drop.exe"
+    }
+  }
+}
