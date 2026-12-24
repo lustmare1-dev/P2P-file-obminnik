@@ -33,7 +33,6 @@
       user-select: none;
     }
 
-    /* Top Bar */
     header {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
@@ -52,6 +51,7 @@
       font-weight: 700;
       font-size: 15px;
       letter-spacing: 0.08em;
+      cursor: pointer;
     }
 
     .status-dot {
@@ -111,7 +111,6 @@
     }
     .code-input:focus { border-color: var(--accent); }
 
-    /* 12-Pointed Rounded Star Button */
     .star-btn {
       position: relative;
       width: 46px;
@@ -144,7 +143,6 @@
       color: #ffffff;
     }
 
-    /* Main Layout */
     main {
       flex: 1;
       display: flex;
@@ -154,7 +152,6 @@
       gap: 14px;
     }
 
-    /* Dropzone */
     .dropzone {
       background: var(--surface);
       border: 1.5px dashed var(--border);
@@ -174,7 +171,6 @@
     .dropzone-text h3 { font-size: 14px; font-weight: 600; margin-bottom: 3px; }
     .dropzone-text p { font-size: 12px; color: var(--text-dim); }
 
-    /* Feed */
     .feed {
       flex: 1;
       overflow-y: auto;
@@ -272,7 +268,6 @@
       transition: width 0.1s linear;
     }
 
-    /* Text Composer */
     .composer {
       background: var(--surface);
       border-top: 1px solid var(--border);
@@ -298,7 +293,6 @@
     }
     .text-input:focus { border-color: var(--accent); }
 
-    /* Toast */
     .toast {
       position: fixed;
       bottom: 84px;
@@ -319,7 +313,6 @@
 </head>
 <body>
 
-  <!-- Скрытый шаблон 12-конечной звезды с закругленными концами -->
   <svg width="0" height="0" style="position:absolute">
     <defs>
       <symbol id="star12" viewBox="0 0 100 100">
@@ -335,7 +328,7 @@
   </svg>
 
   <header>
-    <div class="brand">
+    <div class="brand" id="reconnectTrigger" title="Нажми для переподключения к серверу">
       <span id="statusDot" class="status-dot"></span>
       <span>P2P DROP</span>
       <span id="statusText" style="font-weight:400; font-size:12px; color:var(--text-dim);">Запуск...</span>
@@ -407,11 +400,26 @@
 
   <script>
     const PREFIX = 'p2p-drop-v1-';
-    const CHUNK_SIZE = 64 * 1024; // 64 KB
+    const CHUNK_SIZE = 64 * 1024;
+    const PEER_CONFIG = {
+      host: '0.peerjs.com',
+      port: 443,
+      path: '/',
+      secure: true,
+      pingInterval: 5000,
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' }
+        ]
+      }
+    };
 
     let peer = null;
     let conn = null;
     let myFourDigit = '';
+    let retryTimer = null;
     const incomingFiles = {};
 
     const statusDot = document.getElementById('statusDot');
@@ -432,7 +440,7 @@
       toastEl.textContent = msg;
       toastEl.classList.add('show');
       clearTimeout(toastEl._t);
-      toastEl._t = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      toastEl._t = setTimeout(() => toastEl.classList.remove('show'), 2600);
     }
 
     function setStatus(state, text) {
@@ -454,9 +462,25 @@
       return String(Math.floor(1000 + Math.random() * 9000));
     }
 
-    function initPeer() {
-      myFourDigit = genCode();
-      peer = new Peer(PREFIX + myFourDigit);
+    function scheduleRetry() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        if (!peer || peer.destroyed) {
+          initPeer(myFourDigit);
+        } else if (peer.disconnected) {
+          setStatus('ready', 'Переподключение...');
+          peer.reconnect();
+        }
+      }, 3000);
+    }
+
+    function initPeer(reuseCode) {
+      clearTimeout(retryTimer);
+      if (peer && !peer.destroyed) peer.destroy();
+
+      myFourDigit = reuseCode || genCode();
+      setStatus('ready', 'Подключаюсь к серверу...');
+      peer = new Peer(PREFIX + myFourDigit, PEER_CONFIG);
 
       peer.on('open', () => {
         myCodeEl.textContent = myFourDigit;
@@ -467,16 +491,28 @@
         setupConnection(connection);
       });
 
+      peer.on('disconnected', () => {
+        setStatus('error', 'Обрыв связи, пробую снова...');
+        scheduleRetry();
+      });
+
       peer.on('error', (err) => {
         if (err.type === 'unavailable-id') {
-          peer.destroy();
           initPeer();
+        } else if (err.type === 'peer-unavailable') {
+          setStatus('ready', 'Код не найден');
+          showToast('Устройство с таким кодом не в сети');
         } else {
-          setStatus('error', 'Ошибка: ' + err.type);
-          showToast('Не удалось подключиться (' + err.type + ')');
+          setStatus('error', 'Нет связи (' + err.type + '), повтор...');
+          scheduleRetry();
         }
       });
     }
+
+    document.getElementById('reconnectTrigger').addEventListener('click', () => {
+      initPeer(myFourDigit);
+      showToast('Переподключение к серверу...');
+    });
 
     function setupConnection(connection) {
       if (conn && conn.open) conn.close();
@@ -501,6 +537,7 @@
       const code = remoteCodeEl.value.trim();
       if (!/^\d{4}$/.test(code)) return showToast('Введи ровно 4 цифры');
       if (code === myFourDigit) return showToast('Это твой собственный код');
+      if (!peer || peer.disconnected) return showToast('Нет связи с сервером, подожди');
       setStatus('ready', 'Подключаюсь к ' + code + '...');
       const connection = peer.connect(PREFIX + code, { reliable: true });
       setupConnection(connection);
@@ -516,7 +553,6 @@
       showToast('Код ' + myFourDigit + ' скопирован');
     });
 
-    // Отправка текста
     function sendText() {
       const text = textInput.value.trim();
       if (!text) return;
@@ -562,7 +598,6 @@
       feed.scrollTop = feed.scrollHeight;
     }
 
-    // Отправка файлов чанками
     async function sendFile(file) {
       if (!conn || !conn.open) return showToast('Сначала подключи устройство');
 
@@ -581,7 +616,6 @@
 
       let offset = 0;
       while (offset < file.size) {
-        // Не даем переполниться буферу WebRTC
         if (conn.dataChannel && conn.dataChannel.bufferedAmount > 1024 * 1024) {
           await new Promise((r) => setTimeout(r, 25));
           continue;
@@ -663,18 +697,12 @@
       };
     }
 
-    // Прием данных
     function handleIncomingData(data) {
       if (data.type === 'text') {
         addTextCard(data.content, 'in');
       } else if (data.type === 'file-meta') {
         const ui = createFileCard({ name: data.name, size: data.size, dir: 'in' });
-        incomingFiles[data.id] = {
-          meta: data,
-          chunks: [],
-          received: 0,
-          ui
-        };
+        incomingFiles[data.id] = { meta: data, chunks: [], received: 0, ui };
       } else if (data.type === 'file-chunk') {
         const f = incomingFiles[data.id];
         if (!f) return;
@@ -691,7 +719,6 @@
       }
     }
 
-    // Выбор файлов и Drag & Drop
     pickFileBtn.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', (e) => {
       [...e.target.files].forEach(sendFile);
@@ -709,7 +736,6 @@
       [...e.dataTransfer.files].forEach(sendFile);
     });
 
-    // Вставка фото из буфера обмена (Ctrl+V)
     window.addEventListener('paste', (e) => {
       const items = e.clipboardData?.items;
       if (!items) return;
